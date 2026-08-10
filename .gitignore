@@ -1,0 +1,18 @@
+# macOS 构建产物
+build/
+
+# macOS 系统文件
+.DS_Store
+
+# Xcode / Swift 构建缓存
+*.build/
+DerivedData/
+.swiftpm/
+
+# 编辑器/IDE
+.vscode/
+.idea/
+
+# 临时文件
+*.tmp
+*.log
