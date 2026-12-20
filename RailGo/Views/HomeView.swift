@@ -8,33 +8,35 @@ import AppKit
 struct HomeView: View {
     @EnvironmentObject var appState: AppState
     @State private var currentNoticeIndex = 0
-    @State private var bannerIndex = 0
     @State private var showAllNotices = false
-    @State private var bannerImages: [String] = []
-    @State private var bannerLoaded = false
-    @State private var featuresScrollOffset: CGFloat = 0
+
+    /// 数据源管理器：离线模式下部分功能不可用
+    @ObservedObject private var dataSource = DataSourceManager.shared
 
     private let notices: [String] = [
-        "欢迎使用RailGo For Mac第一个测试版本！",
-        "本软件为免费使用，如果是付费的那就是被骗了，盗版举报请发送邮件至report@railgo.dev",
-        "如有问题请在设置-关于中进入交流群中反馈，感谢支持。"
+        "欢迎使用RailGo Mac版！",
+        "交通强国，铁路先行。",
+        "请务必认准正版RailGo软件，盗版举报请联系report@railgo.dev"
     ]
 
     private let features: [FeatureButton] = [
         FeatureButton(icon: "train.side.front.car", title: "动车组交路", desc: "查询动车组配属和运行交路。", page: .emuRouting),
         FeatureButton(icon: "magnifyingglass", title: "车次查询", desc: "查询时刻、开行日等信息。", page: .trainNumber),
         FeatureButton(icon: "building.2", title: "车站信息", desc: "查询车站基础信息、大屏数据等。", page: .stationInfo),
-        FeatureButton(icon: "arrow.left.arrow.right", title: "站到站车次查询", desc: "查询两站之间的车次信息。", page: .stationToStation)
+        FeatureButton(icon: "arrow.left.arrow.right", title: "站到站车次查询", desc: "查询两站之间的车次信息。", page: .stationToStation),
+        FeatureButton(icon: "photo.on.rectangle.angled", title: "列车图鉴", desc: "浏览各型列车的实拍照片库。", page: .trainGallery),
+        FeatureButton(icon: "ticket.fill", title: "纪念车票", desc: "生成专属铁路纪念车票。", page: .memorialTicket)
     ]
 
-    let bannerTimer = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
-    let noticeTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+    private let noticeTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 noticeBar
-                bannerSection
+                // 把 banner 单独抽成小视图，让 bannerIndex 变化只刷新自己，
+                // 不会导致整个 ScrollView 重绘，公告栏/功能按钮区保持复用。
+                BannerCarousel()
                 featuresSection
             }
             .padding(20)
@@ -43,30 +45,6 @@ struct HomeView: View {
         .sheet(isPresented: $showAllNotices) { allNoticesSheet }
         .onReceive(noticeTimer) { _ in
             currentNoticeIndex = (currentNoticeIndex + 1) % notices.count
-        }
-        .onReceive(bannerTimer) { _ in
-            if !bannerImages.isEmpty {
-                bannerIndex = (bannerIndex + 1) % bannerImages.count
-            }
-        }
-        .onAppear {
-            if !bannerLoaded {
-                loadBanners()
-            }
-        }
-    }
-
-    private func loadBanners() {
-        bannerLoaded = true
-        Task { @MainActor in
-            do {
-                let images = try await OnlineApiService.fetchBannerImages()
-                if !images.isEmpty {
-                    self.bannerImages = images
-                }
-            } catch {
-                // 保持空数组，使用默认渐变
-            }
         }
     }
 
@@ -95,100 +73,6 @@ struct HomeView: View {
         .contentShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    // MARK: 轮播横幅
-    private var bannerSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if bannerImages.isEmpty {
-                ZStack {
-                    LinearGradient(colors: [Color.blue.opacity(0.6), Color.purple.opacity(0.4)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                        .frame(height: 200)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    Text("RailGo")
-                        .font(.system(size: 36, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.8))
-                }
-            } else {
-                GeometryReader { geo in
-                    ZStack {
-                        ForEach(Array(bannerImages.enumerated()), id: \.offset) { idx, urlString in
-                            AsyncImage(url: URL(string: urlString)) { phase in
-                                switch phase {
-                                case .success(let image):
-                                    image
-                                        .resizable()
-                                        .scaledToFill()
-                                case .failure:
-                                    LinearGradient(colors: [.blue.opacity(0.6), .purple.opacity(0.4)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                                        .overlay(
-                                            Image(nsImage: NSImage(named: "HomeBanner") ?? NSImage())
-                                                .resizable()
-                                                .scaledToFill()
-                                                .opacity(0.8)
-                                        )
-                                default:
-                                    ZStack {
-                                        Color.gray.opacity(0.08)
-                                        Image(nsImage: NSImage(named: "HomeBanner") ?? NSImage())
-                                            .resizable()
-                                            .scaledToFill()
-                                            .opacity(0.9)
-                                        ProgressView()
-                                    }
-                                }
-                            }
-                            .frame(width: geo.size.width, height: 200)
-                            .clipped()
-                            .offset(x: dragOffset(for: idx, total: bannerImages.count, width: geo.size.width))
-                            .opacity(idx == bannerIndex ? 1.0 : (abs(idx - bannerIndex) == 1 ? 0.0 : 0.0))
-                            .animation(.easeInOut(duration: 0.35), value: bannerIndex)
-                            .animation(.easeOut(duration: 0.2), value: dragTranslation)
-                        }
-                    }
-                    .frame(width: geo.size.width, height: 200)
-                    .contentShape(RoundedRectangle(cornerRadius: 12))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .gesture(
-                        DragGesture()
-                            .onChanged { value in
-                                dragTranslation = value.translation.width
-                            }
-                            .onEnded { value in
-                                let threshold: CGFloat = 60
-                                if value.translation.width < -threshold {
-                                    bannerIndex = (bannerIndex + 1) % bannerImages.count
-                                } else if value.translation.width > threshold {
-                                    bannerIndex = (bannerIndex - 1 + bannerImages.count) % bannerImages.count
-                                }
-                                dragTranslation = 0
-                            }
-                    )
-                    .overlay(alignment: .top) {
-                        Color.clear.frame(height: 0)
-                    }
-                }
-                .frame(height: 200)
-                if bannerImages.count > 1 {
-                    HStack(spacing: 6) {
-                        ForEach(0..<bannerImages.count, id: \.self) { i in
-                            Circle()
-                                .fill(i == bannerIndex ? Color.primary.opacity(0.7) : Color.primary.opacity(0.3))
-                                .frame(width: 8, height: 8)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            }
-        }
-    }
-
-    @State private var dragTranslation: CGFloat = 0
-
-    private func dragOffset(for idx: Int, total: Int, width: CGFloat) -> CGFloat {
-        guard total > 0 else { return 0 }
-        let baseOffset = CGFloat(idx - bannerIndex) * width
-        return baseOffset + dragTranslation
-    }
-
     // MARK: 功能列表
     private var featuresSection: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -199,38 +83,33 @@ struct HomeView: View {
     }
 
     private var featuresGrid: some View {
-        let cardWidth: CGFloat = 180
-        let gap: CGFloat = 12
-        let totalWidth = CGFloat(features.count) * cardWidth + CGFloat(features.count - 1) * gap + 16
-        return MouseDragScrollView(
-            offset: $featuresScrollOffset,
-            content: AnyView(
-                HStack(spacing: gap) {
-                    ForEach(features) { f in
-                        featureCard(f)
-                            .frame(width: cardWidth)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .frame(width: totalWidth)
-            ),
-            contentWidth: totalWidth
-        )
-        .frame(height: 180)
+        // 使用自适应网格排列：窗口较窄时自动换行，
+        // 保证「纪念车票」等所有功能卡片在任意窗口宽度下都完整可见、可点击。
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 168, maximum: 260), spacing: 12)],
+            spacing: 12
+        ) {
+            ForEach(features) { f in
+                featureCard(f)
+            }
+        }
     }
 
     private func featureCard(_ f: FeatureButton) -> some View {
-        Button {
+        // 需要联网的功能在离线模式下置灰不可点击
+        let disabled = f.page.requiresOnline && dataSource.mode == .offline
+        return Button {
+            guard !disabled else { return }
             appState.selectedPage = f.page
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 Image(systemName: f.icon)
                     .font(.system(size: 28))
-                    .foregroundStyle(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
+                    .foregroundStyle(disabled ? Color.secondary : Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
                 Text(f.title)
                     .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
-                Text(f.desc)
+                Text(disabled ? "离线模式下不可用，需切换到在线模式。" : f.desc)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
@@ -240,15 +119,20 @@ struct HomeView: View {
                     Spacer()
                     Image(systemName: "arrow.right.circle.fill")
                         .font(.system(size: 16))
-                        .foregroundStyle(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
+                        .foregroundStyle(disabled ? Color.secondary : Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
                 }
             }
             .padding(14)
-            .frame(width: 170, height: 160, alignment: .topLeading)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            )
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary, lineWidth: 0.5))
+            .opacity(disabled ? 0.55 : 1)
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
     }
 
     // MARK: 所有公告弹窗
@@ -287,4 +171,136 @@ struct FeatureButton: Identifiable {
     let title: String
     let desc: String
     let page: AppPage
+}
+
+// MARK: - 轮播 Banner 子视图（独立状态，避免重绘整个首页）
+/// 首页中间的轮播图：使用随包发布的本地图片（Banner01 / Banner02），
+/// 支持自动轮播与鼠标按住左右拖动切换。
+struct BannerCarousel: View {
+    /// 随包发布的轮播图资源名（不含扩展名）
+    private static let resourceNames = ["Banner01", "Banner02"]
+    /// 轮播图比例（与 Banner01.jpg 原始比例一致，第二张仅有极轻微裁切）
+    private static let aspectRatio: CGFloat = 2558.0 / 752.0
+
+    @State private var images: [NSImage] = []
+    @State private var bannerIndex = 0
+    @State private var dragTranslation: CGFloat = 0
+    @State private var isDragging = false
+
+    // 只在这个子视图里创建定时器，避免泄漏
+    private let bannerTimer = Timer.publish(every: 6, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if images.isEmpty {
+                placeholderBanner
+            } else {
+                GeometryReader { geo in
+                    let width = geo.size.width
+                    let height = width / Self.aspectRatio
+                    ZStack {
+                        ForEach(Array(images.enumerated()), id: \.offset) { idx, nsImage in
+                            Image(nsImage: nsImage)
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFill()
+                                .frame(width: width, height: height)
+                                .clipped()
+                                .offset(x: dragOffset(for: idx, total: images.count, width: width))
+                                // 只渲染当前及左右相邻的一张，其余不绘制
+                                .opacity(abs(idx - bannerIndex) <= 1 ? 1.0 : 0.0)
+                                .animation(.easeInOut(duration: 0.35), value: bannerIndex)
+                                .animation(.easeOut(duration: 0.2), value: dragTranslation)
+                        }
+                    }
+                    .frame(width: width, height: height)
+                    .contentShape(RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .gesture(
+                        DragGesture(minimumDistance: 4)
+                            .onChanged { value in
+                                isDragging = true
+                                dragTranslation = value.translation.width
+                            }
+                            .onEnded { value in
+                                isDragging = false
+                                let threshold: CGFloat = 50
+                                if value.translation.width < -threshold {
+                                    move(to: bannerIndex + 1)
+                                } else if value.translation.width > threshold {
+                                    move(to: bannerIndex - 1)
+                                }
+                                dragTranslation = 0
+                            }
+                    )
+                }
+                .aspectRatio(Self.aspectRatio, contentMode: .fit)
+
+                if images.count > 1 {
+                    HStack(spacing: 6) {
+                        ForEach(0..<images.count, id: \.self) { i in
+                            Circle()
+                                .fill(i == bannerIndex
+                                      ? Color.primary.opacity(0.7)
+                                      : Color.primary.opacity(0.3))
+                                .frame(width: 8, height: 8)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .task {
+            if images.isEmpty {
+                images = Self.loadBundledBanners()
+            }
+        }
+        .onReceive(bannerTimer) { _ in
+            // 拖动过程中暂停自动轮播，避免画面跳动
+            guard !isDragging, images.count > 1 else { return }
+            move(to: bannerIndex + 1)
+        }
+    }
+
+    // MARK: 占位图（资源缺失时的兜底）
+    private var placeholderBanner: some View {
+        ZStack {
+            LinearGradient(colors: [Color.blue.opacity(0.6), Color.purple.opacity(0.4)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Text("RailGo")
+                .font(.system(size: 36, weight: .bold))
+                .foregroundStyle(.white.opacity(0.8))
+        }
+        .frame(maxWidth: .infinity)
+        .aspectRatio(Self.aspectRatio, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    // MARK: 切换逻辑
+    private func move(to newIndex: Int) {
+        guard !images.isEmpty else { return }
+        let count = images.count
+        bannerIndex = ((newIndex % count) + count) % count
+    }
+
+    private func dragOffset(for idx: Int, total: Int, width: CGFloat) -> CGFloat {
+        guard total > 0 else { return 0 }
+        let baseOffset = CGFloat(idx - bannerIndex) * width
+        return baseOffset + dragTranslation
+    }
+
+    // MARK: 读取随包资源
+    private static func loadBundledBanners() -> [NSImage] {
+        resourceNames.compactMap { name in
+            if let url = Bundle.main.url(forResource: name, withExtension: "jpg"),
+               let image = NSImage(contentsOf: url) {
+                return image
+            }
+            if let url = Bundle.main.url(forResource: name, withExtension: "png"),
+               let image = NSImage(contentsOf: url) {
+                return image
+            }
+            return NSImage(named: name)
+        }
+    }
 }

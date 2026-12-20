@@ -7,22 +7,30 @@ import AppKit
 
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
+    /// 观察数据源管理器：离线模式下需要联网的功能会置灰
+    @ObservedObject private var dataSource = DataSourceManager.shared
+
+    /// 固定侧边栏展开状态，避免页面切换时侧边栏被异常收缩
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebarView
-                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
+                .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 240)
         } detail: {
             detailContainer
         }
         .navigationSplitViewStyle(.balanced)
+        .onAppear {
+            // 保持侧边栏始终展开（既不折叠为仅图标，也不隐藏）
+            columnVisibility = .all
+        }
     }
 
     // MARK: - 侧边栏
     private var sidebarView: some View {
         ZStack {
             VisualEffectView(material: .sidebar, blendingMode: .behindWindow)
-            Color(nsColor: .windowBackgroundColor).opacity(0.3)
         }
         .overlay {
             VStack(alignment: .leading, spacing: 0) {
@@ -48,17 +56,20 @@ struct ContentView: View {
 
     private func sidebarItem(_ page: AppPage) -> some View {
         let isActive = appState.selectedPage == page
+        // 需要联网的功能在离线模式下置灰不可点击
+        let isDisabled = page.requiresOnline && dataSource.mode == .offline
         return Button {
+            guard !isDisabled else { return }
             appState.selectedPage = page
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: page.systemImage)
                     .font(.system(size: 14))
                     .frame(width: 22, height: 22)
-                    .foregroundStyle(isActive ? .white : .primary)
+                    .foregroundStyle(isActive ? .white : (isDisabled ? Color.secondary : Color.primary))
                 Text(page.title)
                     .font(.system(size: 13, weight: isActive ? .semibold : .regular))
-                    .foregroundStyle(isActive ? .white : .primary)
+                    .foregroundStyle(isActive ? .white : (isDisabled ? Color.secondary : Color.primary))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -71,16 +82,14 @@ struct ContentView: View {
             )
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .help(isDisabled ? "该功能需要联网，离线模式下不可用" : "")
     }
 
+    /// 侧边栏顶部标题（仅保留 RailGo 字样）
+    /// 说明：使用 .primary 前景色，随系统浅色 / 深色模式自动切换，始终清晰可读。
     private var sidebarHeader: some View {
         HStack(spacing: 10) {
-            if let icon = bundledAppIcon() {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 26, height: 26)
-            }
             Text("RailGo")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(.primary)
@@ -91,24 +100,61 @@ struct ContentView: View {
     }
 
     // MARK: - 详情区域
+    @ViewBuilder
     private var detailContainer: some View {
-        ZStack(alignment: .top) {
+        detailPageView
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 用 .background 修饰器代替 ZStack 底层层：
+            // 这样背景图不会影响 safe area / frame 计算，完美贴合 safe area 范围
+            .background(
+                backgroundLayer
+            )
+            .overlay(alignment: .top) {
+                if appState.taskIsInProgress {
+                    progressBarOverlay
+                        .transition(.opacity)
+                        .animation(.easeInOut(duration: 0.2), value: appState.taskIsInProgress)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if appState.showErrorInfoBar {
+                    errorInfoBarOverlay
+                        // 限制宽度并右对齐，避免遮挡左侧搜索面板（查看车厢图按钮所在区域）
+                        .frame(maxWidth: 420, alignment: .trailing)
+                        .padding(16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .animation(.easeInOut(duration: 0.25), value: appState.showErrorInfoBar)
+                }
+            }
+    }
+
+    // MARK: 背景层（用户自定义图片 + 半透明遮罩保证内容可读性）
+    // 重要：不用 .ignoresSafeArea()，保持在 detail 区域的 safe area 内，
+    // 避免打乱 NavigationSplitView 的布局计算，防止内容被 sidebar 遮挡。
+    @ViewBuilder
+    private var backgroundLayer: some View {
+        if let bgImage = appState.backgroundImage {
+            // 用 GeometryReader 确保图片尺寸严格贴合容器，
+            // 不会因 scaledToFill 导致越界或 frame 计算异常
+            GeometryReader { geo in
+                ZStack {
+                    Image(nsImage: bgImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+
+                    // 使用纯色半透明遮罩代替 LinearGradient，
+                    // 避免每次重绘时都要重新计算渐变色，减少 GPU 负担
+                    Color(nsColor: .windowBackgroundColor)
+                        .opacity(0.70)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                }
+            }
+        } else {
+            // 没有自定义背景时使用系统默认背景色
             Color(nsColor: .windowBackgroundColor)
-                .ignoresSafeArea()
-
-            detailPageView
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if appState.taskIsInProgress {
-                progressBarOverlay
-            }
-
-            if appState.showErrorInfoBar {
-                errorInfoBarOverlay
-            }
         }
-        .animation(.easeInOut(duration: 0.2), value: appState.taskIsInProgress)
-        .animation(.easeInOut(duration: 0.25), value: appState.showErrorInfoBar)
     }
 
     private var progressBarOverlay: some View {
@@ -120,11 +166,7 @@ struct ContentView: View {
     }
 
     private var errorInfoBarOverlay: some View {
-        VStack {
-            Spacer()
-            errorInfoBarContent
-        }
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        errorInfoBarContent
     }
 
     private var errorInfoBarContent: some View {
@@ -147,29 +189,29 @@ struct ContentView: View {
         }
         .padding(12)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .padding(16)
     }
 
-    private var detailPageView: AnyView {
+    // MARK: 详情页面路由（使用 @ViewBuilder 避免 AnyView 包装，提升性能）
+    @ViewBuilder
+    private var detailPageView: some View {
         switch appState.selectedPage {
-        case .home: return AnyView(HomeView())
-        case .emuRouting: return AnyView(EMURoutingView())
-        case .trainNumber: return AnyView(TrainQueryView())
-        case .stationInfo: return AnyView(StationInfoView())
-        case .stationToStation: return AnyView(StationToStationView())
-        case .settings: return AnyView(SettingsView())
+        case .home:
+            HomeView()
+        case .emuRouting:
+            EMURoutingView()
+        case .trainNumber:
+            TrainQueryView()
+        case .trainGallery:
+            TrainGalleryView()
+        case .memorialTicket:
+            MemorialTicketView()
+        case .stationInfo:
+            StationInfoView()
+        case .stationToStation:
+            StationToStationView()
+        case .settings:
+            SettingsView()
         }
-    }
-
-    private func bundledAppIcon() -> NSImage? {
-        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
-            return NSImage(contentsOf: url)
-        }
-        if let url = Bundle.main.url(forResource: "Square150x150Logo.scale-200", withExtension: "png")
-            ?? Bundle.main.url(forResource: "StoreLogo", withExtension: "png") {
-            return NSImage(contentsOf: url)
-        }
-        return nil
     }
 }
 
@@ -183,11 +225,16 @@ struct VisualEffectView: NSViewRepresentable {
         view.material = material
         view.blendingMode = blendingMode
         view.state = .active
+        // 开启缓存，减少透明材质每帧的 CPU/GPU 合成
+        view.wantsLayer = true
+        view.layerContentsRedrawPolicy = .onSetNeedsDisplay
         return view
     }
 
+    // 只有真正参数变化时才更新，避免无谓重绘
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
+        if nsView.material != material { nsView.material = material }
+        if nsView.blendingMode != blendingMode { nsView.blendingMode = blendingMode }
+        if nsView.state != .active { nsView.state = .active }
     }
 }

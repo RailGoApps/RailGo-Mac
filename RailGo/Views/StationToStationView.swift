@@ -21,6 +21,18 @@ struct StationToStationView: View {
     @State private var searchTaskFrom: DispatchWorkItem?
     @State private var searchTaskTo: DispatchWorkItem?
 
+    /// 未从候选列表中选定的输入框（用于红色高亮提示）
+    @State private var invalidField: StationQueryValidator.Field? = nil
+    /// 弹窗提示内容
+    @State private var validationAlert: StationValidationAlert? = nil
+
+    /// 弹窗提示信息
+    private struct StationValidationAlert: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
+
     private var dateStringForAPI: String {
         let df = DateFormatter()
         df.dateFormat = "yyyyMMdd"
@@ -34,13 +46,25 @@ struct StationToStationView: View {
             resultsArea
         }
         .navigationTitle("站到站查询")
+        .alert(
+            validationAlert?.title ?? "提示",
+            isPresented: Binding(
+                get: { validationAlert != nil },
+                set: { if !$0 { validationAlert = nil } }
+            ),
+            presenting: validationAlert
+        ) { _ in
+            Button("知道了", role: .cancel) { }
+        } message: { alert in
+            Text(alert.message)
+        }
     }
 
     private var searchBar: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("站到站车次查询")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
             HStack(spacing: 12) {
                 stationField(
                     label: "出发站",
@@ -48,26 +72,36 @@ struct StationToStationView: View {
                     telecode: $fromStationTelecode,
                     suggestions: fromSuggestions,
                     showSuggestions: $showFromSuggestions,
-                    onSearch: { query in searchStations(query: query, field: .from) },
+                    isInvalid: invalidField == .from,
+                    onSearch: { query in
+                        invalidField = nil
+                        searchStations(query: query, field: .from)
+                    },
                     onSelect: { station in
                         fromStationName = station.name ?? ""
                         fromStationTelecode = station.telecode
                         showFromSuggestions = false
+                        invalidField = nil
                     }
                 )
                 Image(systemName: "arrow.right")
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(.secondary)
                 stationField(
                     label: "到达站",
                     text: $toStationName,
                     telecode: $toStationTelecode,
                     suggestions: toSuggestions,
                     showSuggestions: $showToSuggestions,
-                    onSearch: { query in searchStations(query: query, field: .to) },
+                    isInvalid: invalidField == .to,
+                    onSearch: { query in
+                        invalidField = nil
+                        searchStations(query: query, field: .to)
+                    },
                     onSelect: { station in
                         toStationName = station.name ?? ""
                         toStationTelecode = station.telecode
                         showToSuggestions = false
+                        invalidField = nil
                     }
                 )
                 DatePicker("", selection: $date, displayedComponents: .date)
@@ -77,13 +111,17 @@ struct StationToStationView: View {
                     Task { await search() }
                 } label: {
                     Label("查询", systemImage: "magnifyingglass")
+                        .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.white)
+                .controlSize(.small)
+                .tint(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
             }
         }
-        .padding(16)
-        .background(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        // 使用半透明材质，与软件整体配色保持一致（此前使用 controlBackgroundColor 会显得突兀）
+        .background(.regularMaterial)
     }
 
     private func stationField(
@@ -92,16 +130,21 @@ struct StationToStationView: View {
         telecode: Binding<String?>,
         suggestions: [StationPreselectResult],
         showSuggestions: Binding<Bool>,
+        isInvalid: Bool,
         onSearch: @escaping (String) -> Void,
         onSelect: @escaping (StationPreselectResult) -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(isInvalid ? Color.red : Color.secondary)
             TextField("如：北京南", text: text)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 160)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(isInvalid ? Color.red : Color.clear, lineWidth: 1.5)
+                )
                 .onChange(of: text.wrappedValue) { oldValue, newValue in
                     telecode.wrappedValue = nil
                     if newValue.count >= 1 {
@@ -112,7 +155,12 @@ struct StationToStationView: View {
                     }
                 }
                 .onSubmit {
-                    showSuggestions.wrappedValue = false
+                    // 回车时若候选列表中存在同名车站，直接选中，避免用户必须精确点击
+                    if let match = suggestions.first(where: { ($0.name ?? "") == text.wrappedValue.trimmingCharacters(in: .whitespaces) }) {
+                        onSelect(match)
+                    } else {
+                        showSuggestions.wrappedValue = false
+                    }
                 }
                 .overlay(alignment: .topLeading) {
                     if showSuggestions.wrappedValue && !suggestions.isEmpty {
@@ -146,6 +194,11 @@ struct StationToStationView: View {
                                     Divider()
                                 }
                             }
+                            Text("↑ 点击候选车站后生效")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
                         }
                         .background(Color(nsColor: .windowBackgroundColor))
                         .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -241,13 +294,16 @@ struct StationToStationView: View {
 
     // MARK: - 搜索逻辑
 
-    private enum StationField { case from, to }
-
-    private func searchStations(query: String, field: StationField) {
+    private func searchStations(query: String, field: StationQueryValidator.Field) {
         let workItem = DispatchWorkItem {
             Task {
                 do {
-                    let stations = try await OnlineApiService.stationPreselect(keyword: query)
+                    let stations: [StationPreselectResult]
+                    if DataSourceManager.shared.mode == .offline {
+                        stations = await DataSourceManager.shared.offlineStationPreselect(keyword: query)
+                    } else {
+                        stations = try await OnlineApiService.stationPreselect(keyword: query)
+                    }
                     await MainActor.run {
                         if field == .from {
                             fromSuggestions = stations
@@ -274,63 +330,89 @@ struct StationToStationView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
     }
 
-    private func resolveTelecode(for stationName: String) async -> String? {
-        let trimmed = stationName.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed == trimmed.uppercased() && trimmed.count >= 3 {
-            return trimmed
-        }
-        do {
-            let stations = try await OnlineApiService.stationPreselect(keyword: trimmed)
-            if let match = stations.first(where: { $0.name == trimmed }) {
-                return match.telecode
-            }
-            if let match = stations.first(where: { ($0.name ?? "").contains(trimmed) }) {
-                return match.telecode
-            }
-            return stations.first?.telecode
-        } catch {
-            return nil
-        }
+    /// 弹出提示弹窗
+    private func presentAlert(title: String, message: String) {
+        validationAlert = StationValidationAlert(title: title, message: message)
     }
 
     private func search() async {
         let fromName = fromStationName.trimmingCharacters(in: .whitespaces)
         let toName = toStationName.trimmingCharacters(in: .whitespaces)
-        guard !fromName.isEmpty, !toName.isEmpty else {
-            appState.showError("请输入出发站和到达站")
+
+        // 1. 输入校验：未填写 / 未从候选列表中选中车站，都不允许发起查询
+        if let issue = StationQueryValidator.issue(
+            fromName: fromStationName,
+            fromTelecode: fromStationTelecode,
+            toName: toStationName,
+            toTelecode: toStationTelecode
+        ) {
+            invalidField = issue.field
+            switch issue.field {
+            case .from: showFromSuggestions = true
+            case .to: showToSuggestions = true
+            }
+            presentAlert(title: issue.title, message: issue.message)
             return
         }
 
-        var fromCode = fromStationTelecode
-        var toCode = toStationTelecode
+        invalidField = nil
 
-        if fromCode == nil {
-            fromCode = await resolveTelecode(for: fromName)
-        }
-        if toCode == nil {
-            toCode = await resolveTelecode(for: toName)
-        }
-
-        guard let fromCode = fromCode else {
+        // 2. 取车站电报码（从候选列表选中的优先，其次是直接输入的电报码）
+        guard let fromCode = StationQueryValidator.telecode(text: fromName, selected: fromStationTelecode) else {
             appState.showError("找不到出发站：\(fromName)")
             return
         }
-        guard let toCode = toCode else {
+        guard let toCode = StationQueryValidator.telecode(text: toName, selected: toStationTelecode) else {
             appState.showError("找不到到达站：\(toName)")
             return
         }
 
         appState.showLoading()
-        do {
-            results = try await OnlineApiService.stationToStationQuery(from: fromCode, to: toCode, date: dateStringForAPI, city: false)
-            if results.isEmpty {
-                appState.showError("未找到该车次信息")
+        if DataSourceManager.shared.mode == .offline {
+            // 离线模式：使用 SQLite 查询
+            let dateStr = dateStringForAPI
+            let offlineResults = await DataSourceManager.shared.offlineStationToStation(
+                fromStation: fromName, toStation: toName, date: dateStr)
+            // 将离线结果转换为 TrainRunInfo
+            results = offlineResults.map { r in
+                TrainRunInfo(
+                    bureauName: r.bureauName,
+                    car: r.car,
+                    carOwner: "",
+                    dayDiff: nil,
+                    fromDepart: r.fromTime,
+                    fromPos: 0,
+                    fromStationTelecode: r.fromStationTelecode,
+                    number: r.trainNumber,
+                    numberFull: [r.trainNumber],
+                    numberKind: r.trainNumberKind,
+                    passTime: r.duration,
+                    rundays: nil,
+                    runner: "",
+                    timetable: nil,
+                    toArrive: r.toTime,
+                    toPos: 0,
+                    toStationTelecode: r.toStationTelecode,
+                    type: r.typeName,
+                    fromStationNameOverride: r.fromStationName,
+                    toStationNameOverride: r.toStationName
+                )
             }
-        } catch {
-            appState.showError(error.localizedDescription)
-            results = []
+            if results.isEmpty {
+                appState.showError("离线数据库中未找到相关车次")
+            }
+            appState.hideLoading()
+        } else {
+            do {
+                results = try await OnlineApiService.stationToStationQuery(from: fromCode, to: toCode, date: dateStringForAPI, city: false)
+                if results.isEmpty {
+                    appState.showError("未找到该车次信息")
+                }
+            } catch {
+                appState.showError(error.localizedDescription)
+                results = []
+            }
+            appState.hideLoading()
         }
-        appState.hideLoading()
     }
 }

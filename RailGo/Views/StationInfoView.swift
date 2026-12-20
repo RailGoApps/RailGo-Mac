@@ -15,14 +15,17 @@ struct StationInfoView: View {
     @State private var detailTab = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            HSplitView {
-                searchPane
-                    .frame(minWidth: 260, idealWidth: 300, maxWidth: 380)
-                detailPane
-                    .frame(minWidth: 320)
-            }
+        HStack(spacing: 0) {
+            searchPane
+                .frame(width: 280)
+                .background(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.5))
+                .frame(width: 1)
+            detailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationTitle("车站信息")
     }
 
@@ -30,20 +33,21 @@ struct StationInfoView: View {
     private var searchPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             searchHeader
-            Divider()
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.3))
+                .frame(height: 0.5)
             searchResultsList
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .clipped()
     }
 
     private var searchHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("车站查询")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
-            Text("输入车站名、拼音或电报码搜索")
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.8))
-            HStack {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("搜索车站")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+            HStack(spacing: 6) {
                 TextField("如：北京南", text: $keyword)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { Task { await search() } }
@@ -51,13 +55,16 @@ struct StationInfoView: View {
                     Task { await search() }
                 } label: {
                     Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.white)
+                .controlSize(.small)
+                .tint(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
             }
         }
-        .padding(16)
-        .background(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
     @ViewBuilder
@@ -70,6 +77,9 @@ struct StationInfoView: View {
                 Text("暂无结果")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
+                Text("输入站名后点击搜索，如「北京南」")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -81,7 +91,7 @@ struct StationInfoView: View {
                             .padding(.vertical, 4)
                             .background(
                                 RoundedRectangle(cornerRadius: 6)
-                                    .fill(selectedStation?.id == item.id ? Color.accentColor.opacity(0.15) : Color.clear)
+                                    .fill(selectedStation?.id == item.id ? Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255).opacity(0.15) : Color.clear)
                             )
                             .onTapGesture {
                                 selectedStation = item
@@ -94,15 +104,16 @@ struct StationInfoView: View {
         }
     }
 
-    // MARK: 详情面板
-    private var detailPane: AnyView {
+    // MARK: 详情面板（使用 @ViewBuilder 避免 AnyView 包装，提升性能）
+    @ViewBuilder
+    private var detailPane: some View {
         if let stationDetail {
-            return AnyView(stationDetailContent(station: stationDetail))
+            stationDetailContent(station: stationDetail)
         } else if selectedStation != nil {
-            return AnyView(ProgressView("正在加载车站信息…").frame(maxWidth: .infinity, maxHeight: .infinity))
+            ProgressView("正在加载车站信息…").frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            return AnyView(EmptyStateView(icon: "building.2", title: "选择左侧车站查看详情")
-                .frame(maxWidth: .infinity, maxHeight: .infinity))
+            EmptyStateView(icon: "building.2", title: "选择左侧车站查看详情")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -231,7 +242,7 @@ struct StationInfoView: View {
                 .frame(width: 50)
             Text(s.status)
                 .font(.system(size: 11))
-                .foregroundStyle(.tint)
+                .foregroundStyle(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
                 .frame(width: 60)
             Text("\(s.trainStartStation ?? "")→\(s.trainEndStation ?? "")")
                 .font(.system(size: 11))
@@ -247,24 +258,81 @@ struct StationInfoView: View {
 
     // MARK: 逻辑
     private func search() async {
-        guard !keyword.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        let raw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
         appState.showLoading()
+        defer { appState.hideLoading() }
         do {
-            results = try await OnlineApiService.stationPreselect(keyword: keyword)
+            // 依次尝试多种关键词写法：接口中的站名通常不带「站」字，
+            // 例如输入「上饶站」时接口无法命中，需要回退为「上饶」。
+            var found: [StationPreselectResult] = []
+            for candidate in searchCandidates(for: raw) {
+                found = try await fetchStations(keyword: candidate)
+                if !found.isEmpty { break }
+            }
+            results = found
             selectedStation = nil
             stationDetail = nil
             trains = []
             bigScreenData = []
+
+            if results.isEmpty {
+                appState.showError("未找到车站「\(raw)」，可尝试只输入站名（如：北京南）")
+                return
+            }
+
+            // 自动选中第一条结果并加载详情
+            if let first = results.first {
+                selectedStation = first
+                await loadDetail(for: first)
+            }
         } catch {
             appState.showError(error.localizedDescription)
             results = []
         }
-        appState.hideLoading()
+    }
+
+    /// 生成搜索关键词候选（依次尝试）
+    private func searchCandidates(for raw: String) -> [String] {
+        var candidates: [String] = [raw]
+        // 去掉结尾的「站」字，如「上饶站」→「上饶」
+        if raw.hasSuffix("站") {
+            let trimmed = String(raw.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !candidates.contains(trimmed) {
+                candidates.append(trimmed)
+            }
+        }
+        // 去掉所有「站」字，如「北京南站」
+        let withoutAll = raw.replacingOccurrences(of: "站", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !withoutAll.isEmpty && !candidates.contains(withoutAll) {
+            candidates.append(withoutAll)
+        }
+        // 去掉常见的城市前缀之外的空格
+        let noSpace = raw.replacingOccurrences(of: " ", with: "")
+        if !noSpace.isEmpty && !candidates.contains(noSpace) {
+            candidates.append(noSpace)
+        }
+        return candidates
+    }
+
+    /// 调用接口 / 离线数据库获取车站列表
+    private func fetchStations(keyword: String) async throws -> [StationPreselectResult] {
+        if DataSourceManager.shared.mode == .offline {
+            return await DataSourceManager.shared.offlineStationPreselect(keyword: keyword)
+        }
+        return try await OnlineApiService.stationPreselect(keyword: keyword)
     }
 
     private func loadDetail(for item: StationPreselectResult) async {
         guard let telecode = item.telecode else { return }
+        if DataSourceManager.shared.mode == .offline {
+            // 离线模式没有车站详情接口，仅提示用户切换在线模式
+            appState.showError("离线模式下暂不支持车站详情，请切换到在线模式查看", title: "提示")
+            return
+        }
         appState.showLoading()
+        defer { appState.hideLoading() }
         do {
             let resp = try await OnlineApiService.stationQuery(telecode: telecode)
             stationDetail = resp.data
@@ -281,7 +349,6 @@ struct StationInfoView: View {
             appState.showError(error.localizedDescription)
             stationDetail = nil
         }
-        appState.hideLoading()
     }
 }
 
@@ -291,7 +358,7 @@ struct StationRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "building.2.fill")
-                .foregroundStyle(.tint)
+                .foregroundStyle(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
                 .font(.system(size: 14))
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name ?? "")

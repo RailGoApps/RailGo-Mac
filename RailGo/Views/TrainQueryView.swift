@@ -1,5 +1,5 @@
 //  TrainQueryView.swift
-//  车次查询：搜索 + 详情
+//  车次查询：搜索 + 详情（车厢图 / 检票口 / 停台 / 出站口 / 正晚点）
 //  Copyright © 2026 AZ Studio. All rights reserved.
 
 import SwiftUI
@@ -11,16 +11,41 @@ struct TrainQueryView: View {
     @State private var selectedTrain: TrainPreselectResult?
     @State private var detail: TrainDetailModel?
 
+    /// 各站检票口 / 停台 / 出站口（key = 车站电报码）
+    @State private var exitInfos: [String: TrainExitInfo] = [:]
+    @State private var exitLoading = false
+
+    /// 车厢图
+    @State private var showCoachSheet = false
+    @State private var coachData: CoachPicResponse?
+    @State private var coachLoading = false
+
     var body: some View {
-        VStack(spacing: 0) {
-            HSplitView {
-                searchPane
-                    .frame(minWidth: 260, idealWidth: 300, maxWidth: 380)
-                detailPane
-                    .frame(minWidth: 320)
+        HStack(spacing: 0) {
+            // 左侧：搜索面板，固定宽度 280
+            searchPane
+                .frame(width: 280)
+                .background(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+
+            // 中间：分隔线
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.5))
+                .frame(width: 1)
+
+            // 右侧：详情面板
+            detailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .navigationTitle("车次查询")
+        .sheet(isPresented: $showCoachSheet) {
+            if let coachData {
+                CoachPicSheet(trainNumber: selectedTrain?.number ?? keyword, data: coachData)
+            } else {
+                ProgressView("正在加载车厢图…")
+                    .frame(width: 420, height: 260)
             }
         }
-        .navigationTitle("车次查询")
         .onAppear {
             if let trainNo = appState.selectedTrainNumber, !trainNo.isEmpty {
                 keyword = trainNo
@@ -41,20 +66,21 @@ struct TrainQueryView: View {
     private var searchPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             searchHeader
-            Divider()
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.3))
+                .frame(height: 0.5)
             searchResultsList
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .clipped()
     }
 
     private var searchHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("车次查询")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
-            Text("输入车次号或关键字进行搜索")
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.8))
-            HStack {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("搜索车次")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+            HStack(spacing: 6) {
                 TextField("如：G1", text: $keyword)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { Task { await search() } }
@@ -62,13 +88,16 @@ struct TrainQueryView: View {
                     Task { await search() }
                 } label: {
                     Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.white)
+                .controlSize(.small)
+                .tint(RailGoTheme.accent)
             }
         }
-        .padding(16)
-        .background(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
     @ViewBuilder
@@ -92,8 +121,9 @@ struct TrainQueryView: View {
                             .padding(.vertical, 4)
                             .background(
                                 RoundedRectangle(cornerRadius: 6)
-                                    .fill(selectedTrain?.id == item.id ? Color.accentColor.opacity(0.15) : Color.clear)
+                                    .fill(selectedTrain?.id == item.id ? RailGoTheme.accent.opacity(0.15) : Color.clear)
                             )
+                            .contentShape(Rectangle())
                             .onTapGesture {
                                 selectedTrain = item
                                 Task { await loadDetail(for: item) }
@@ -105,15 +135,54 @@ struct TrainQueryView: View {
         }
     }
 
-    // MARK: 详情面板
-    private var detailPane: AnyView {
+    // MARK: 车厢图按钮（位于车次信息卡片右上角）
+
+    /// 车厢图按钮（在车次详情卡片右上角显示）
+    private func coachPicButton(enabled: Bool, loading: Bool) -> some View {
+        Button {
+            Task { await loadCoachPic() }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "tram.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("查看车厢图")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(RailGoTheme.accent.opacity(enabled ? 0.14 : 0.06),
+                        in: RoundedRectangle(cornerRadius: 7))
+            .foregroundStyle(enabled ? RailGoTheme.accent : Color.secondary)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(RailGoTheme.accent.opacity(enabled ? 0.35 : 0.12), lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled || loading)
+        .overlay(alignment: .trailing) {
+            if loading {
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.trailing, 6)
+            }
+        }
+    }
+
+    // MARK: 详情面板（使用 @ViewBuilder 避免 AnyView 包装，提升性能）
+    @ViewBuilder
+    private var detailPane: some View {
         if let detail {
-            return AnyView(TrainDetailView(detail: detail).padding(20))
+            TrainDetailView(detail: detail,
+                            exitInfos: exitInfos,
+                            exitLoading: exitLoading,
+                            coachButton: { AnyView(coachPicButton(enabled: selectedTrain != nil, loading: coachLoading)) })
+                .padding(20)
         } else if selectedTrain != nil {
-            return AnyView(ProgressView("正在加载车次详情…").frame(maxWidth: .infinity, maxHeight: .infinity))
+            ProgressView("正在加载车次详情…").frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            return AnyView(EmptyStateView(icon: "magnifyingglass", title: "选择左侧车次查看详情")
-                .frame(maxWidth: .infinity, maxHeight: .infinity))
+            EmptyStateView(icon: "magnifyingglass", title: "选择左侧车次查看详情")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -122,10 +191,16 @@ struct TrainQueryView: View {
         guard !keyword.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         appState.showLoading()
         do {
-            let strings = try await OnlineApiService.trainPreselect(keyword: keyword)
+            let strings: [String]
+            if DataSourceManager.shared.mode == .offline {
+                strings = await DataSourceManager.shared.offlineTrainPreselect(keyword: keyword)
+            } else {
+                strings = try await OnlineApiService.trainPreselect(keyword: keyword)
+            }
             results = strings.map { TrainPreselectResult(fullNumber: $0) }
             selectedTrain = nil
             detail = nil
+            exitInfos = [:]
 
             // Auto-select and load the first matching result
             if let exactMatch = results.first(where: { $0.number == keyword.trimmingCharacters(in: .whitespaces) }) {
@@ -145,16 +220,45 @@ struct TrainQueryView: View {
     private func loadDetail(for item: TrainPreselectResult) async {
         appState.showLoading()
         let trainNo = item.number
-        let date = OnlineApiService.todayString()
-        async let trainTask = try? OnlineApiService.trainQuery(trainNumber: trainNo)
+        exitInfos = [:]
+        exitLoading = false
+
+        if DataSourceManager.shared.mode == .offline {
+            // 离线模式：仅从 SQLite 查询基本车次信息
+            guard let train = await DataSourceManager.shared.offlineTrainDetail(trainNumber: trainNo) else {
+                appState.hideLoading()
+                appState.showError("离线数据库中未找到该车次信息")
+                return
+            }
+
+            var model = TrainDetailModel(train: train, emuInfos: [])
+            if let tt = train.timetable, let first = tt.first, let last = tt.last {
+                model.beginStation = first.station ?? ""
+                model.fromTime = first.depart ?? ""
+                model.endStation = last.station ?? ""
+                model.arrivalTime = last.arrive ?? ""
+                model.alongTime = computeDuration(first: first, last: last)
+            }
+            model.bureauName = train.bureauName ?? ""
+            model.trainModel = train.car ?? ""
+            model.trainName = train.number ?? ""
+            model.crType = TrainClass.badge(for: train.kindPrefix)
+            model.classDetail = TrainClass.detail(for: train.kindPrefix)
+            detail = model
+            appState.hideLoading()
+            return
+        }
+
+        async let trainTask = try? OnlineApiService.trainQueryResult(trainNumber: trainNo)
         async let emuTask = try? OnlineApiService.emuQuery(keyword: trainNo)
-        let train = await trainTask
-        let emuInfos = await emuTask ?? []
-        guard let train = train else {
+        let trainResult = await trainTask
+        let emuInfos = (await emuTask) ?? []
+        guard let trainResult = trainResult else {
             appState.hideLoading()
             appState.showError("未找到该车次信息")
             return
         }
+        let train = trainResult.train
 
         var model = TrainDetailModel(train: train, emuInfos: emuInfos)
         if let tt = train.timetable, let first = tt.first, let last = tt.last {
@@ -164,34 +268,95 @@ struct TrainQueryView: View {
             model.arrivalTime = last.arrive ?? ""
             model.alongTime = computeDuration(first: first, last: last)
         }
-        model.bureauName = (train.bureauName ?? "") + (train.carOwner ?? "")
+        model.bureauName = [train.bureauShortName ?? train.bureauName ?? "", train.carOwner ?? ""]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
         model.trainModel = train.car ?? ""
         model.trainName = train.number ?? ""
-        model.crType = train.type ?? " -- "
+        model.crType = TrainClass.badge(for: train.kindPrefix)
+        model.classDetail = TrainClass.detail(for: train.kindPrefix)
+        model.classCategory = TrainClass.category(for: train.kindPrefix)
 
-        // 正晚点查询
-        if let first = train.timetable?.first, let beginStation = first.station {
-            let delays = (try? await OnlineApiService.trainDelay(date: date, trainNumber: trainNo, stationTelecode: beginStation)) ?? []
-            if !delays.isEmpty {
-                let dict = Dictionary(uniqueKeysWithValues: delays.compactMap { d -> (String, DelayInfo)? in
-                    if let code = d.stationTelegramCode, !code.isEmpty { return (code, d) }
-                    if let name = d.stationName, !name.isEmpty { return (name, d) }
-                    return nil
-                })
-                var stations = train.timetable ?? []
-                for i in stations.indices {
-                    if let code = stations[i].stationTelecode, let d = dict[code] {
-                        stations[i].delayInfo = d
-                    } else if let stationName = stations[i].station, let d = dict[stationName] {
-                        stations[i].delayInfo = d
-                    }
+        // 正晚点查询（新版 getTrainDelayAll）
+        var stations = train.timetable ?? []
+        let delays = (try? await OnlineApiService.trainDelayAll(trainNumber: trainNo, date: trainResult.date)) ?? []
+        if !delays.isEmpty {
+            let dict = Dictionary(uniqueKeysWithValues: delays.compactMap { d -> (String, DelayInfo)? in
+                if let code = d.stationTelecode, !code.isEmpty { return (code, d.toDelayInfo()) }
+                if let name = d.stationName, !name.isEmpty { return (name, d.toDelayInfo()) }
+                return nil
+            })
+            for i in stations.indices {
+                if let code = stations[i].stationTelecode, let d = dict[code] {
+                    stations[i].delayInfo = d
+                } else if let stationName = stations[i].station, let d = dict[stationName] {
+                    stations[i].delayInfo = d
                 }
-                model.viaStations = stations
             }
         }
+        model.viaStations = stations
 
         detail = model
         appState.hideLoading()
+
+        // 检票口 / 停台 / 出站口（后台渐进加载，不阻塞界面）
+        exitLoading = true
+        await loadExitInfos(trainNumber: trainNo, date: trainResult.date, stations: stations)
+        exitLoading = false
+    }
+
+    /// 逐站获取检票口、停台及出站口（分批并发，结果渐进刷新）
+    private func loadExitInfos(trainNumber: String, date: String, stations: [TimetableItem]) async {
+        let chunkSize = 5
+        var index = 0
+        while index < stations.count {
+            let end = min(index + chunkSize, stations.count)
+            let chunk = Array(stations[index..<end])
+            let batch: [(String, TrainExitInfo?)] = await withTaskGroup(
+                of: (String, TrainExitInfo?).self,
+                returning: [(String, TrainExitInfo?)].self
+            ) { group in
+                for s in chunk {
+                    group.addTask {
+                        guard let code = s.stationTelecode, !code.isEmpty else { return ("", nil) }
+                        let info = try? await OnlineApiService.trainExit(
+                            trainNumber: trainNumber,
+                            stationTelecode: code,
+                            date: date
+                        )
+                        return (code, info)
+                    }
+                }
+                var out: [(String, TrainExitInfo?)] = []
+                for await value in group { out.append(value) }
+                return out
+            }
+            await MainActor.run {
+                for (code, info) in batch {
+                    if let info { exitInfos[code] = info }
+                }
+            }
+            index = end
+        }
+    }
+
+    /// 加载车厢图
+    private func loadCoachPic() async {
+        guard let trainNo = selectedTrain?.number, !trainNo.isEmpty else { return }
+        coachLoading = true
+        coachData = nil
+        do {
+            let resp = try await OnlineApiService.coachPic(train: trainNo)
+            if resp.isEmpty {
+                appState.showError("该车次暂未提供车厢图信息")
+            } else {
+                coachData = resp
+                showCoachSheet = true
+            }
+        } catch {
+            appState.showError(error.localizedDescription)
+        }
+        coachLoading = false
     }
 
     private func computeDuration(first: TimetableItem, last: TimetableItem) -> String {
@@ -234,7 +399,7 @@ struct TrainNumberRow: View {
 // MARK: - 详情模型
 struct TrainDetailModel {
     var train: Train
-    var emuInfos: [EmuOperation]
+    var emuInfos: [EmuRunRecord]
     var viaStations: [TimetableItem]
     var routing: [TrainDiagram]
     var beginStation: String = ""
@@ -245,42 +410,46 @@ struct TrainDetailModel {
     var bureauName: String = ""
     var trainModel: String = ""
     var trainName: String = ""
-    var crType: String = " -- "
+    /// 2026 版车次读法徽标
+    var crType: String = "--"
+    /// 2026 版车次说明
+    var classDetail: String = ""
+    /// 2026 版车次类别
+    var classCategory: String = ""
 
-    init(train: Train, emuInfos: [EmuOperation]) {
+    init(train: Train, emuInfos: [EmuRunRecord]) {
         self.train = train
         self.emuInfos = emuInfos
         self.viaStations = train.timetable ?? []
         self.routing = train.diagram ?? []
     }
 
-    var crTypeBorderColor: String {
-        switch crType {
-        case "高速": return "#f09b7d"
-        case "动车": return "#718bdc"
-        case "新空调快速": return "#a8d9e9"
-        default: return "#cccccc"
-        }
-    }
-
-    var crTypeBackground: String {
-        switch crType {
-        case "高速": return "#fdefeb"
-        case "动车": return "#e9edfa"
-        case "新空调快速": return "#e9f5fa"
-        default: return "#f5f5f5"
-        }
+    var classColor: String {
+        TrainClass.color(for: train.kindPrefix)
     }
 }
 
 // MARK: - 车次详情视图
 struct TrainDetailView: View {
     let detail: TrainDetailModel
+    let exitInfos: [String: TrainExitInfo]
+    let exitLoading: Bool
+    /// 车次信息卡片右上角的「查看车厢图」按钮
+    var coachButton: (() -> AnyView)?
+
+    @State private var modelPhotos: [CTPhoto] = []
+    @State private var photosLoading = false
+    @State private var viewerPhoto: CTPhoto?
+
+    private let tableWidth: CGFloat = 900
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 topInfoCard
+                if !modelPhotos.isEmpty || photosLoading {
+                    modelPhotoCard
+                }
                 if !detail.viaStations.isEmpty {
                     sectionCard(title: "停靠站时刻表") { viaStationsTable }
                 }
@@ -292,6 +461,79 @@ struct TrainDetailView: View {
                 }
             }
         }
+        .task {
+            await loadModelPhotos()
+        }
+        .sheet(item: $viewerPhoto) { photo in
+            PhotoViewerSheet(photo: photo)
+        }
+    }
+
+    // MARK: 车型图片（列车图鉴接口）
+    private func loadModelPhotos() async {
+        let modelName = detail.trainModel.trimmingCharacters(in: .whitespaces)
+        guard !modelName.isEmpty else { return }
+        photosLoading = true
+        defer { photosLoading = false }
+        // 去掉车型中的附加信息（如 CR400BF-A-5058 -> CR400BF-A）
+        let code = modelName.split(separator: "-").prefix(2).joined(separator: "-")
+        let query = code.isEmpty ? modelName : code
+        guard let resp = try? await OnlineApiService.gallerySearch(keyword: query, page: 1, perPage: 12) else {
+            return
+        }
+        let all = resp.models ?? []
+        let exact = all.first { ($0.modelCode ?? "").uppercased() == query.uppercased() }
+        let picked = exact ?? all.first(where: { !$0.photos.isEmpty })
+        modelPhotos = Array((picked?.photos ?? []).prefix(8))
+    }
+
+    @ViewBuilder
+    private var modelPhotoCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "photo.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(RailGoTheme.accent)
+                Text("车型图片")
+                    .font(.system(size: 14, weight: .bold))
+                Text(detail.trainModel)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if photosLoading { ProgressView().controlSize(.small) }
+            }
+            if modelPhotos.isEmpty && !photosLoading {
+                Text("暂无该车型图片")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 60)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+                    ForEach(modelPhotos) { photo in
+                        ZStack {
+                            if let urlStr = photo.thumbnailUrl ?? photo.bestImageUrl, let url = URL(string: urlStr) {
+                                AsyncImage(url: url) { phase in
+                                    if case .success(let image) = phase {
+                                        image.resizable().scaledToFill()
+                                    } else {
+                                        Color.secondary.opacity(0.1)
+                                    }
+                                }
+                            } else {
+                                Color.secondary.opacity(0.1)
+                            }
+                        }
+                        .aspectRatio(4/3, contentMode: .fit)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                        .onTapGesture { viewerPhoto = photo }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var topInfoCard: some View {
@@ -302,8 +544,26 @@ struct TrainDetailView: View {
                 Text(detail.crType)
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Color(hex: detail.crTypeBackground), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: detail.crTypeBorderColor), lineWidth: 1))
+                    .background(Color(hex: detail.classColor).opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: 6))
+                    .foregroundStyle(Color(hex: detail.classColor))
+                    .overlay(RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color(hex: detail.classColor).opacity(0.5), lineWidth: 1))
+                if !detail.classCategory.isEmpty {
+                    Text(detail.classCategory)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                // 「查看车厢图」按钮置于车次信息卡片右上角的空白处
+                if let coachButton {
+                    coachButton()
+                }
+            }
+            if !detail.classDetail.isEmpty {
+                Text(detail.classDetail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
             HStack(spacing: 16) {
                 InfoChip(label: "始发", value: "\(detail.beginStation) \(detail.fromTime)")
@@ -322,48 +582,116 @@ struct TrainDetailView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
+    // MARK: 时刻表（可左右滑动查看完整信息，纵向紧凑排布）
     private var viaStationsTable: some View {
-        VStack(spacing: 0) {
-            viaTableHeader
-            Divider()
-            ForEach(Array(detail.viaStations.enumerated()), id: \.offset) { idx, s in
-                viaTableRow(idx: idx, s: s)
-                Divider().opacity(0.5)
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "tablecells")
+                        .font(.system(size: 12))
+                        .foregroundStyle(RailGoTheme.accent)
+                    Text("共 \(detail.viaStations.count) 站")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    if exitLoading {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("正在获取检票口信息…")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Text("可左右滑动查看完整信息")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                    scrollButton(icon: "arrow.left") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo("tableHeader", anchor: .leading)
+                        }
+                    }
+                    scrollButton(icon: "arrow.right") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo("tableEnd", anchor: .trailing)
+                        }
+                    }
+                }
+
+                // 只做横向滚动：表格高度随内容自适应，避免出现大片留白
+                ScrollView(.horizontal, showsIndicators: true) {
+                    VStack(spacing: 0) {
+                        viaTableHeader
+                            .id("tableHeader")
+                        Divider()
+                        ForEach(Array(detail.viaStations.enumerated()), id: \.offset) { idx, s in
+                            viaTableRow(idx: idx, s: s)
+                                .id(idx == detail.viaStations.count - 1 ? "tableEnd" : "row\(idx)")
+                            Divider().opacity(0.5)
+                        }
+                    }
+                    .frame(width: tableWidth, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
 
+    private func scrollButton(icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .bold))
+                .frame(width: 22, height: 22)
+                .background(.regularMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var viaTableHeader: some View {
-        HStack {
-            viaCell("站序", width: 50)
-            viaCell("站名", width: 120)
-            viaCell("到", width: 80)
-            viaCell("发", width: 80)
-            viaCell("停时", width: 70)
-            viaCell("里程", width: 80)
-            Text("正晚点").frame(maxWidth: .infinity, alignment: .trailing)
+        HStack(spacing: 0) {
+            viaCell("站序", width: 44)
+            viaCell("站名", width: 110)
+            viaCell("到", width: 56)
+            viaCell("发", width: 56)
+            viaCell("停时", width: 52)
+            viaCell("区间", width: 60)
+            viaCell("检票口", width: 168)
+            viaCell("停台", width: 56)
+            viaCell("出站口", width: 130)
+            viaCell("正晚点", width: 110)
         }
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(.secondary)
         .padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
     }
 
-    private func viaCell(_ text: String, width: CGFloat) -> some View {
-        Text(text).frame(width: width, alignment: .leading)
+    /// 表格单元格：宽度固定，内容过长时自动换行，保证每个字都能完整显示
+    private func viaCell(_ text: String, width: CGFloat, wraps: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .lineLimit(wraps ? nil : 1)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: wraps)
+            .frame(width: width, alignment: .leading)
     }
 
     private func viaTableRow(idx: Int, s: TimetableItem) -> some View {
-        HStack {
-            viaCell("\(idx + 1)", width: 50)
-            viaCell(s.station ?? "", width: 120)
-            viaCell(s.arrive ?? "--", width: 80)
-            viaCell(s.depart ?? "--", width: 80)
-            viaCell(s.stopTime.map { "\($0)分" } ?? "--", width: 70)
-            viaCell(s.distanceDisplay, width: 80)
+        let exitInfo = s.stationTelecode.flatMap { exitInfos[$0] }
+        return HStack(spacing: 0) {
+            viaCell("\(idx + 1)", width: 44)
+            viaCell(s.station ?? "", width: 110, wraps: true)
+            viaCell(s.arrive ?? "--", width: 56)
+            viaCell(s.depart ?? "--", width: 56)
+            viaCell(s.stopTime.map { "\($0)分" } ?? "--", width: 52)
+            viaCell(s.runTimeDisplay, width: 60)
+            viaCell(exitInfo?.entranceText ?? "--", width: 168, wraps: true)
+            viaCell(exitInfo?.platformText ?? "--", width: 56, wraps: true)
+            viaCell(exitInfo?.exitText ?? "--", width: 130, wraps: true)
             Text(s.delayDisplay)
                 .font(.system(size: 11))
                 .foregroundStyle(Color(hex: s.delayColor))
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                .lineLimit(1)
+                .frame(width: 110, alignment: .leading)
         }
         .padding(.vertical, 5)
     }
@@ -373,7 +701,7 @@ struct TrainDetailView: View {
             ForEach(detail.routing) { d in
                 HStack(spacing: 8) {
                     Image(systemName: "train.side.front.car")
-                        .foregroundStyle(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
+                        .foregroundStyle(RailGoTheme.accent)
                     Text(d.number ?? "")
                         .font(.system(size: 13, weight: .semibold))
                     Spacer()
@@ -396,13 +724,13 @@ struct TrainDetailView: View {
         VStack(spacing: 0) {
             ForEach(detail.emuInfos) { e in
                 HStack {
-                    Text(e.emuNoFull ?? e.emu_no ?? "")
+                    Text(e.emuNoFull ?? "--")
                         .font(.system(size: 13, weight: .semibold))
                     Spacer()
-                    Text(e.date ?? "")
+                    Text(e.runDate ?? "")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text(e.train_no ?? "")
+                    Text(e.trainNum ?? "")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -434,6 +762,7 @@ struct InfoChip: View {
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
         }
     }
 }
@@ -451,30 +780,5 @@ struct EmptyStateView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
         }
-    }
-}
-
-// MARK: - Color 扩展
-extension Color {
-    init(hex: String) {
-        let hex = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var int: UInt64 = 0
-        Scanner(string: hex).scanHexInt64(&int)
-        let r, g, b: UInt64
-        switch hex.count {
-        case 3:
-            (r, g, b) = ((int >> 8) * 17, (int >> 4 & 0xF) * 17, (int & 0xF) * 17)
-        case 6:
-            (r, g, b) = (int >> 16, int >> 8 & 0xFF, int & 0xFF)
-        default:
-            (r, g, b) = (0, 0, 0)
-        }
-        self.init(
-            .sRGB,
-            red: Double(r) / 255,
-            green: Double(g) / 255,
-            blue: Double(b) / 255,
-            opacity: 1
-        )
     }
 }

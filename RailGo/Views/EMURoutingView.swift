@@ -7,18 +7,21 @@ import SwiftUI
 struct EMURoutingView: View {
     @EnvironmentObject var appState: AppState
     @State private var keyword = ""
-    @State private var results: [EmuOperation] = []
-    @State private var selectedEmu: EmuOperation?
+    @State private var results: [EmuRunRecord] = []
+    @State private var selectedEmu: EmuRunRecord?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HSplitView {
-                searchPane
-                    .frame(minWidth: 260, idealWidth: 300, maxWidth: 380)
-                detailPane
-                    .frame(minWidth: 320)
-            }
+        HStack(spacing: 0) {
+            searchPane
+                .frame(width: 280)
+                .background(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.5))
+                .frame(width: 1)
+            detailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationTitle("动车组交路")
     }
 
@@ -26,20 +29,21 @@ struct EMURoutingView: View {
     private var searchPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             searchHeader
-            Divider()
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.3))
+                .frame(height: 0.5)
             searchResultsList
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .clipped()
     }
 
     private var searchHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("动车组交路查询")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
-            Text("输入动车组编号进行查询")
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.8))
-            HStack {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("搜索动车组")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+            HStack(spacing: 6) {
                 TextField("如：CR400AF-0207", text: $keyword)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { Task { await search() } }
@@ -47,13 +51,16 @@ struct EMURoutingView: View {
                     Task { await search() }
                 } label: {
                     Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.white)
+                .controlSize(.small)
+                .tint(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
             }
         }
-        .padding(16)
-        .background(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
     @ViewBuilder
@@ -77,7 +84,7 @@ struct EMURoutingView: View {
                             .padding(.vertical, 4)
                             .background(
                                 RoundedRectangle(cornerRadius: 6)
-                                    .fill(selectedEmu?.id == item.id ? Color.accentColor.opacity(0.15) : Color.clear)
+                                    .fill(selectedEmu?.id == item.id ? Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255).opacity(0.15) : Color.clear)
                             )
                             .onTapGesture {
                                 selectedEmu = item
@@ -89,17 +96,18 @@ struct EMURoutingView: View {
         }
     }
 
-    // MARK: 详情面板
-    private var detailPane: AnyView {
+    // MARK: 详情面板（使用 @ViewBuilder 避免 AnyView 包装，提升性能）
+    @ViewBuilder
+    private var detailPane: some View {
         if let emu = selectedEmu {
-            return AnyView(emuDetail(emu: emu).padding(20))
+            emuDetail(emu: emu).padding(20)
         } else {
-            return AnyView(EmptyStateView(icon: "train.side.front.car", title: "输入动车组编号查询交路信息")
-                .frame(maxWidth: .infinity, maxHeight: .infinity))
+            EmptyStateView(icon: "train.side.front.car", title: "输入动车组编号查询交路信息")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func emuDetail(emu: EmuOperation) -> some View {
+    private func emuDetail(emu: EmuRunRecord) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 emuInfoCard(emu: emu)
@@ -107,10 +115,10 @@ struct EMURoutingView: View {
         }
     }
 
-    private func emuInfoCard(emu: EmuOperation) -> some View {
+    private func emuInfoCard(emu: EmuRunRecord) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(emu.emuNoFull ?? emu.emu_no ?? "")
+                Text(emu.emuNoFull ?? "--")
                     .font(.system(size: 22, weight: .bold))
                 Spacer()
                 if let model = emu.emuNoModel {
@@ -121,8 +129,9 @@ struct EMURoutingView: View {
                 }
             }
             HStack(spacing: 16) {
-                InfoChip(label: "日期", value: emu.date ?? "--")
-                InfoChip(label: "车次", value: emu.train_no ?? "--")
+                InfoChip(label: "运行日期", value: emu.runDate ?? "--")
+                InfoChip(label: "车次", value: emu.trainNum ?? "--")
+                InfoChip(label: "联挂", value: emu.coupling == true ? "是" : "否")
             }
             HStack(spacing: 16) {
                 InfoChip(label: "车型", value: emu.emuNoModel ?? "--")
@@ -150,16 +159,16 @@ struct EMURoutingView: View {
 
 // MARK: - 动车组行
 struct EmuRow: View {
-    let item: EmuOperation
+    let item: EmuRunRecord
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "train.side.front.car")
                 .foregroundStyle(Color(.sRGB, red: 17/255, green: 69/255, blue: 152/255))
                 .font(.system(size: 14))
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.emuNoFull ?? item.emu_no ?? "")
+                Text(item.emuNoFull ?? "--")
                     .font(.system(size: 13, weight: .medium))
-                Text("\(item.date ?? "") · \(item.train_no ?? "")")
+                Text("\(item.runDate ?? "") · \(item.trainNum ?? "")")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
